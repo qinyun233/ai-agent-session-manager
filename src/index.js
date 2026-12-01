@@ -21,6 +21,38 @@ const DEFAULT_CONFIG = {
 };
 
 const SORT_MODES = ['time', 'name', 'path', 'id'];
+const MODEL_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
+let MODEL_CHOICES = [{ value: null, label: '无' }];
+
+// 从 ~/.claude/settings.json 的 env 读取别名对应的真实模型名
+function loadModelChoices() {
+  const choices = [{ value: null, label: '无' }];
+  let env = {};
+  try {
+    const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    const settings = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8'));
+    env = settings.env ?? {};
+  } catch {
+    // 没有配置就用内置别名
+  }
+  const read = (key) => process.env[key] ?? env[key];
+  for (const alias of MODEL_ALIASES) {
+    const key = `ANTHROPIC_DEFAULT_${alias.toUpperCase()}_MODEL`;
+    const model = read(key);
+    if (!model) continue;
+    const label = read(`${key}_NAME`) || model;
+    choices.push({ value: alias, label });
+  }
+  if (choices.length === 1) {
+    for (const alias of ['sonnet', 'opus', 'haiku']) choices.push({ value: alias, label: alias });
+  }
+  return choices;
+}
+
+function modelLabel(value) {
+  const hit = MODEL_CHOICES.find((c) => c.value === (value ?? null));
+  return hit ? hit.label : String(value ?? '无');
+}
 const COLUMNS = [
   { key: 'name', label: '项目', width: 20 },
   { key: 'path', label: '工作目录', flex: true },
@@ -348,17 +380,23 @@ function filterSessions(sessions, term) {
 }
 
 function buildCommand(cfg, session, cwd) {
+  const model = cfg.model ? String(cfg.model) : '';
   const values = {
     sessionId: session.id,
     cwd,
     projectDir: path.dirname(session.file),
     projectName: session.projectName ?? '',
+    model,
   };
-  return String(cfg.command).replace(/\{(\w+)\}/g, (m, key) => {
+  let template = String(cfg.command);
+  if (!model) template = template.replace(/--model\s+\{model\}/g, '').replace(/\{model\}/g, '');
+  const cmd = template.replace(/\{(\w+)\}/g, (m, key) => {
     if (!(key in values)) return m;
     const v = String(values[key]);
-    return key === 'sessionId' || key === 'projectName' ? v : `"${v}"`;
+    if (key === 'sessionId' || key === 'projectName') return v;
+    return v ? `"${v}"` : '';
   });
+  return model && !String(cfg.command).includes('{model}') ? `${cmd} --model "${model}"` : cmd;
 }
 
 function launch(cfg, session) {
@@ -503,7 +541,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
 
     function viewLines() {
       const width = widthOf() - 1;
-      const lines = [truncateAscii(`------ 排序: ${sortLabel(sort)}  ${rows.length ? cursor + 1 : 0}/${rows.length} ------`, width)];
+      const lines = [truncateAscii(`------ 排序: ${sortLabel(sort)}  模型: ${modelLabel(cfg.model)}  ${rows.length ? cursor + 1 : 0}/${rows.length} ------`, width)];
       for (let i = 0; i < VIEW; i++) {
         const idx = top + i;
         if (idx >= rows.length) {
@@ -553,7 +591,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
         return;
       }
       clearStatus();
-      write(`------ 排序: ${sortLabel(sort)}  共 ${rows.length} 条 ------\n`);
+      write(`------ 排序: ${sortLabel(sort)}  模型: ${modelLabel(cfg.model)}  共 ${rows.length} 条 ------\n`);
       if (!rows.length) write('(无匹配会话)\n');
       rows.forEach((s, i) => {
         const line = `${i === cursor ? '>' : ' '}${String(i + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? '(cwd 未知)'}  ${relTime(s.mtimeMs)}  ${s.id.slice(0, 8)}`;
@@ -825,7 +863,7 @@ function printHelp() {
 配置项 (config.json):
   projectsDir  Claude projects 目录，支持 ~，默认 ~/.claude/projects
   sessionsDir  运行中会话的状态目录，支持 ~，默认 ~/.claude/sessions
-  command      继续会话的命令模板，占位符: {sessionId} {cwd} {projectDir} {projectName}
+  command      继续会话的命令模板，占位符: {sessionId} {cwd} {projectDir} {projectName} {model}
   sort         排序方式: time | name | path | id
   order        排序方向: asc | desc
 
@@ -833,6 +871,7 @@ function printHelp() {
   点击表头      按该列排序，再次点击切换正序/倒序（终端支持鼠标时）
   Tab           按 项目 → 路径 → 时间 → 会话 循环切换排序
   Ctrl+R        切换正序/倒序
+  Ctrl+T        循环切换本次启动的模型（也可点击搜索行右侧的模型标签）
   ↑↓ / 滚轮     移动 / 滚动
   Enter / 双击  打开所选会话
   Esc          退出
@@ -935,6 +974,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
     let aliveRefreshing = false;
     let aliveTimer = null;
     let lastClick = { index: -1, at: 0 };
+    let modelChips = [];
     const decoder = new StringDecoder('utf8');
     let pending = '';
     let escTimer = null;
@@ -1038,6 +1078,17 @@ function runTui(cfg, initialSessions, initialSort, caps) {
           pending = pending.slice(1);
           continue;
         }
+        // 0xE0 不是合法 UTF-8，解码后是 U+FFFD
+        if (ch.codePointAt(0) === 0xfffd) {
+          if (pending.length < 2) return;
+          const code = pending[1];
+          pending = pending.slice(2);
+          handleKey({
+            H: 'up', P: 'down', K: 'left', M: 'right',
+            I: 'pageup', Q: 'pagedown', G: 'home', O: 'end', S: 'delete',
+          }[code] ?? 'other');
+          continue;
+        }
         // 老式 Windows 控制台的按键是 \x00 / \xe0 + 扫描码，不是 ANSI 序列
         // 0xE0 不是合法 UTF-8，解码后会变成替换字符，这里一并识别
         if (ch === '\x00' || ch === '\xe0' || ch === '�') {
@@ -1080,6 +1131,11 @@ function runTui(cfg, initialSessions, initialSort, caps) {
           handleKey('ctrl-r');
           continue;
         }
+        if (ch === '\x14') {
+          pending = pending.slice(1);
+          handleKey('ctrl-t');
+          continue;
+        }
         const cp = String.fromCodePoint(pending.codePointAt(0));
         pending = pending.slice(cp.length);
         handleKey(cp);
@@ -1091,6 +1147,16 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       if (code === 64) return move(-3);
       if (code === 65) return move(3);
       if ((code & 3) !== 0 || code >= 32) return;
+      if (y === 1) {
+        for (const chip of modelChips) {
+          if (x >= chip.x && x < chip.x + chip.width) {
+            cfg.model = chip.model;
+            render();
+            return;
+          }
+        }
+        return;
+      }
       if (y === 2) {
         for (const c of layout.cells) {
           if (x >= c.x && x < c.x + c.width) {
@@ -1156,6 +1222,12 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         case 'ctrl-r':
           setSort({ mode: sort.mode, order: sort.order === 'asc' ? 'desc' : 'asc' });
           break;
+        case 'ctrl-t': {
+          const idx = MODEL_CHOICES.findIndex((c) => c.value === (cfg.model ?? null));
+          cfg.model = MODEL_CHOICES[(idx + 1) % MODEL_CHOICES.length].value;
+          render();
+          break;
+        }
         case 'clear':
           if (query) {
             query = '';
@@ -1204,13 +1276,35 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       const qShown = strWidth(query) > qMax ? '…' + [...query].slice(-(qMax - 1)).join('') : query;
 
       const title = truncate(`Claude 会话 (${sessions.length})`, width);
-      const meta = `   排序: ${sortLabel(sort)}   ${cfg.projectsDir}`;
+      const meta = `   排序: ${sortLabel(sort)}   模型: ${modelLabel(cfg.model)}   ${cfg.projectsDir}`;
       const metaRoom = width - strWidth(title);
       const titleLine = (COLORS ? `\x1b[1m\x1b[36m${title}\x1b[0m` : title)
         + (metaRoom > 6 ? dim(truncate(meta, metaRoom)) : '');
 
-      const searchLine = dim(' 筛选: ') + (COLORS ? `\x1b[1m${truncate(qShown, Math.max(1, width - 14))}\x1b[0m` : truncate(qShown, Math.max(1, width - 14)))
-        + (COLORS ? '\x1b[7m \x1b[0m' : '_') + dim(`  (${filtered.length} 条)`);
+      const qText = truncate(qShown, Math.max(1, width - 42));
+      let sx = 0;
+      let searchLine = '';
+      const add = (plain, styled) => {
+        searchLine += styled === undefined ? plain : styled;
+        sx += strWidth(plain);
+      };
+      add(' 筛选: ', dim(' 筛选: '));
+      add(qText, COLORS ? `\x1b[1m${qText}\x1b[0m` : qText);
+      add(' ', COLORS ? '\x1b[7m \x1b[0m' : '_');
+      const countText = `  (${filtered.length} 条)`;
+      add(countText, dim(countText));
+      add('  模型: ', dim('  模型: '));
+      modelChips = [];
+      for (const choice of MODEL_CHOICES) {
+        const label = `[${choice.label}]`;
+        const active = (cfg.model ?? null) === choice.value;
+        const shown = active && !COLORS ? `*${label}` : label;
+        if (sx + strWidth(shown) + 1 > width - 1) break;
+        const styled = !COLORS ? shown : (active ? `\x1b[7m${label}\x1b[0m` : dim(label));
+        modelChips.push({ model: choice.value, x: sx, width: strWidth(shown) });
+        add(shown, styled);
+        add(' ', ' ');
+      }
 
       const lines = [];
       lines.push(titleLine);
@@ -1222,7 +1316,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         lines.push(idx < filtered.length ? renderRow(layout.cells, filtered[idx], idx === cursor, width) : '');
       }
       const sortHint = caps.mouse ? '点击表头排序  Tab 切换排序' : 'Tab 切换排序  Ctrl+R 正逆序';
-      const hints = ` ↑↓ 移动  Enter 打开  ${sortHint}  Esc 退出  `;
+      const hints = ` ↑↓ 移动  Enter 打开  ${sortHint}  Ctrl+T 模型  Esc 退出  `;
       lines.push(dim(truncate(hints, Math.max(0, width - 20)))
         + (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(' 运行中  ')
         + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(' 已结束'));
@@ -1262,6 +1356,7 @@ async function main() {
     return;
   }
   const cfg = await loadConfig(args.config);
+  MODEL_CHOICES = loadModelChoices();
   const initialSort = normalizeSort(
     args.sort ?? cfg.sort,
     args.order ?? (args.sort ? undefined : cfg.order),

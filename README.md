@@ -37,6 +37,7 @@ npm start
 - 单击选中，双击或 Enter 打开会话；会话结束后自动回到列表
 - 滚轮滚动，↑↓ 移动，输入关键字按项目名、路径、会话 id 过滤，Esc 退出
 - 终端不支持鼠标时，用 Tab 循环切换排序列、Ctrl+R 切换正序/倒序
+- 搜索行右侧可选择本次启动的模型：标签显示 `~/.claude/settings.json` 里 `ANTHROPIC_DEFAULT_*_MODEL` 对应的真实模型名，选「无」表示不传 `--model`；鼠标点击标签或按 Ctrl+T 切换。逐行模式没有选择器，使用 claude 默认模型
 
 ## 终端兼容
 
@@ -79,7 +80,7 @@ npm start
 | `sort` | 初始排序：`time` / `name` / `path` / `id` | `time` |
 | `order` | 排序方向：`asc` / `desc` | 时间 `desc`，其余 `asc` |
 
-命令模板另支持 `{cwd}`、`{projectDir}`、`{projectName}` 占位符，路径类会自动加引号。命令会在会话的工作目录下执行，因此换成其他 agent 只需改这一项。
+命令模板另支持 `{cwd}`、`{projectDir}`、`{projectName}`、`{model}` 占位符，路径类会自动加引号。在面板里选了模型但模板没有 `{model}` 时，会自动在命令末尾追加 `--model <别名>`；命令会在会话的工作目录下执行，因此换成其他 agent 只需改这一项。
 
 ## 工作流程
 
@@ -88,5 +89,5 @@ npm start
 3. 逐个打开会话文件，只读到第一个 `cwd` 字段就停止，得到会话的真实工作目录（项目文件夹名是有损编码，无法反推路径）。
 4. 读取 `sessionsDir` 下按 PID 命名的状态文件，确认 PID 存在、且进程名是 claude，标记该会话为运行中。
 5. 按配置排序并渲染列表，支持输入关键字实时过滤；界面每 2 秒刷新一次存活状态。
-6. 选中会话后退出 TUI，在该会话的工作目录下执行 `command`（默认 `claude --resume <会话id>`），把终端交给 claude。
+6. 选中会话后退出 TUI，在该会话的工作目录下执行 `command`（默认 `claude --resume <会话id>`，指定了模型时追加 `--model <模型>`），把终端交给 claude。
 7. claude 退出后重新扫描目录，回到列表，可以继续选择下一个会话。

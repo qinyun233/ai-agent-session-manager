@@ -45,5 +45,7 @@ node src/index.js --sort time --order asc
 - `runPlain` 启动时发送 DSR（`\x1b[6n`）探测光标定位能力：有应答则用 10 行窗口原地重绘（`\x1b[NA` + `\x1b[2K`），无应答则输出完整列表，只更新底部状态行。两套路径共用同一套按键处理。
 - `NO_COLOR` 只关颜色，TUI 仍在；此时选中行用行首 `>` 标记。
 - 老式 Windows 控制台（非 Windows Terminal）的方向键等按键不是 ANSI 序列，而是 `\x00` / `\xe0` + 扫描码（H/P/K/M 等）；`\xe0` 会被 UTF-8 解码成替换字符 ``，解析时要一并识别。
+- 模型选择在 TUI 搜索行右侧：标签从 `~/.claude/settings.json` 的 env 读取 `ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU,FABLE}_MODEL`（优先 `_NAME`）作为显示名，传给 claude 的仍是别名；没有配置时退回 sonnet/opus/haiku。「无」表示不传 `--model`。鼠标点击或 `Ctrl+T` 循环；没有命令行参数，逐行模式也没有选择器，直接用默认。
+- 命令模板支持 `{model}`；设置模型但模板不含该占位符时，自动在命令末尾追加 `--model "<模型>"`。
 - 会话结束后会重新扫描并回到列表。
 - `--list` / `--json` / `--open` 不进入交互界面，可用于脚本或管道。
