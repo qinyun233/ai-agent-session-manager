@@ -11,7 +11,23 @@ node src/index.js --json           # JSON 输出
 node src/index.js --open <id前缀>  # 直接进入某会话
 node src/index.js --sort name      # 按项目名排序（time | name | path | id）
 node src/index.js --sort time --order asc
+node src/index.js --version        # 显示版本
+node src/index.js --lang en        # 切换语言（会记住）
 ```
+
+## 代码结构
+
+- `src/index.js`：入口，调用 `main()` 并统一处理异常/终端恢复
+- `src/main.js`：流程编排（参数 → 配置 → 扫描 → 输出或进入 UI）
+- `src/config.js`：默认配置、参数解析、配置加载
+- `src/i18n.js`：语言检测、`locales/` 加载、`t()`
+- `src/format.js`：字符宽度、截断、颜色、相对时间
+- `src/sessions.js`：扫描会话、读 cwd、存活判断、排序、勾选状态读写
+- `src/commands.js`：命令模板替换、单会话启动、批量启动、模型列表
+- `src/terminal.js`：终端能力检测
+- `src/output.js`：`--list` / `--help` 输出
+- `src/ui/tui.js`：全屏界面
+- `src/ui/plain.js`：逐行模式与 DSR 探测
 
 交互界面操作：
 
@@ -54,6 +70,7 @@ node src/index.js --sort time --order asc
 - 勾选状态保存在 `stateFile`，每次切换复选框立即写入，启动时按会话 id 恢复，再按 id 过滤到现有会话。
 - 批量打开对每个勾选会话调用 `launchMulti`：`spawn(multiCommand, { cwd, detached, stdio:'ignore', shell:true }).unref()`。注意 Windows 下配置里不要写 `cmd /c ...`，`shell:true` 外层已经套了 cmd，嵌套会破坏引号/重定向；默认命令是 `start "" claude ...`。
 - TUI 启动不等存活检测：`alive === undefined` 时渲染灰色圆点，`refreshAlive()` 立即在后台跑一次 `tasklist`，之后每 2 秒刷新；`--list` / `--json` / 逐行模式仍在输出前同步检测，保证结果准确。
-- 会话结束后会重新扫描并回到列表。
+- 单会话启动用 `launchAndExit`：恢复终端后以 detached/stdio:ignore 执行 `command`（Windows 默认 `start "" claude ...` 新开窗口），等这个启动进程结束后当前进程直接退出；`detach()` 会清掉存活定时器。非 Windows 退化为同终端 inherit 等待。
+- 批量打开仍用 `launchMulti`（detached），不退出当前界面。
 - `--list` / `--json` / `--open` 不进入交互界面，可用于脚本或管道。
 - i18n：所有界面文案经 `t(key, vars)` 从 `locales/<lang>.json` 读取，新增语言只需加文件；`--help` 在读取配置前执行，所以先调用 `initLanguage(args, { lang: null })` 再打印。帮助全文放在 `help.text`。
