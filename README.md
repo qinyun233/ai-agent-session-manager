@@ -35,9 +35,9 @@ npm start
 - 项目名后的圆点：绿色 = 该会话的 claude 进程仍在运行，红色 = 已结束
 - 点击表头（项目 / 工作目录 / 更新时间 / 会话）：按该列排序，再点一次切换正序/倒序
 - 单击选中，双击或 Enter 打开会话；会话结束后自动回到列表
-- 滚轮滚动，↑↓ 移动，输入关键字按项目名、路径、会话 id 过滤，Esc 退出
-- 终端不支持鼠标时，用 Tab 循环切换排序列、Ctrl+R 切换正序/倒序
-- 搜索行右侧可选择本次启动的模型：标签显示 `~/.claude/settings.json` 里 `ANTHROPIC_DEFAULT_*_MODEL` 对应的真实模型名，选「无」表示不传 `--model`；鼠标点击标签或按 Ctrl+T 切换。逐行模式没有选择器，使用 claude 默认模型
+- Ctrl+左键 勾选 / 取消勾选，Ctrl+Enter 或 Ctrl+双击 批量打开所有勾选的会话
+- 模型行选择本次启动的模型：标签显示 `~/.claude/settings.json` 里 `ANTHROPIC_DEFAULT_*_MODEL` 对应的名称，选中后把该模型名传给 `claude --model`；选「无」表示不传。逐行模式没有选择器，使用 claude 默认模型
+- ↑↓ 移动，Esc 退出
 
 ## 终端兼容
 
@@ -77,6 +77,8 @@ npm start
 | `projectsDir` | Claude 会话记录目录，支持 `~` | `~/.claude/projects` |
 | `sessionsDir` | 运行中会话的状态目录，支持 `~` | `~/.claude/sessions` |
 | `command` | 恢复会话的命令模板，必须包含 `{sessionId}` | `claude --resume {sessionId}` |
+| `multiCommand` | 批量打开时每个勾选会话执行的命令模板 | Windows: `start "" claude --resume {sessionId}` |
+| `stateFile` | 勾选状态的保存位置，启动时自动恢复 | `~/.claude/agent-sm-state.json` |
 | `sort` | 初始排序：`time` / `name` / `path` / `id` | `time` |
 | `order` | 排序方向：`asc` / `desc` | 时间 `desc`，其余 `asc` |
 
@@ -88,6 +90,6 @@ npm start
 2. 扫描 `projectsDir`：每个 `<uuid>.jsonl` 文件就是一个会话，文件名即会话 id，同时记录文件修改时间。
 3. 逐个打开会话文件，只读到第一个 `cwd` 字段就停止，得到会话的真实工作目录（项目文件夹名是有损编码，无法反推路径）。
 4. 读取 `sessionsDir` 下按 PID 命名的状态文件，确认 PID 存在、且进程名是 claude，标记该会话为运行中。
-5. 按配置排序并渲染列表，支持输入关键字实时过滤；界面每 2 秒刷新一次存活状态。
-6. 选中会话后退出 TUI，在该会话的工作目录下执行 `command`（默认 `claude --resume <会话id>`，指定了模型时追加 `--model <模型>`），把终端交给 claude。
+5. 按配置排序并渲染列表；界面每 2 秒刷新一次存活状态。
+6. 选中会话后退出 TUI，在该会话的工作目录下执行 `command`（默认 `claude --resume <会话id>`，指定了模型时追加 `--model <模型>`），把终端交给 claude。批量打开时对每个勾选的会话分别执行 `multiCommand`（默认新开窗口），不占用当前终端。
 7. claude 退出后重新扫描目录，回到列表，可以继续选择下一个会话。

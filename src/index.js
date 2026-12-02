@@ -16,6 +16,10 @@ const DEFAULT_CONFIG = {
   projectsDir: '~/.claude/projects',
   sessionsDir: '~/.claude/sessions',
   command: 'claude --resume {sessionId}',
+  multiCommand: process.platform === 'win32'
+    ? 'start "" claude --resume {sessionId}'
+    : 'claude --resume {sessionId}',
+  stateFile: '~/.claude/agent-sm-state.json',
   sort: 'time',
   order: null,
 };
@@ -41,7 +45,7 @@ function loadModelChoices() {
     const model = read(key);
     if (!model) continue;
     const label = read(`${key}_NAME`) || model;
-    choices.push({ value: alias, label });
+    choices.push({ value: model, label });
   }
   if (choices.length === 1) {
     for (const alias of ['sonnet', 'opus', 'haiku']) choices.push({ value: alias, label: alias });
@@ -59,7 +63,7 @@ const COLUMNS = [
   { key: 'time', label: '更新时间', width: 10 },
   { key: 'id', label: '会话', width: 8 },
 ];
-const LEFT = 1;
+const LEFT = 5;
 const GAP = 2;
 const LIST_START = 4;
 
@@ -108,6 +112,7 @@ async function loadConfig(configPath) {
   const base = path.dirname(path.resolve(file));
   cfg.projectsDir = path.resolve(base, expandHome(String(cfg.projectsDir)));
   cfg.sessionsDir = path.resolve(base, expandHome(String(cfg.sessionsDir ?? DEFAULT_CONFIG.sessionsDir)));
+  cfg.stateFile = path.resolve(base, expandHome(String(cfg.stateFile ?? DEFAULT_CONFIG.stateFile)));
   if (!String(cfg.command).includes('{sessionId}')) {
     throw new Error('config.command 缺少 {sessionId} 占位符，无法继续会话');
   }
@@ -220,17 +225,17 @@ async function getProcessNames() {
   }
 }
 
-async function readAliveSessionIds(sessionsDir) {
-  const ids = new Set();
+async function readAliveStates(sessionsDir) {
+  const alive = [];
   let files;
   try {
     files = (await fsp.readdir(sessionsDir)).filter((n) => n.endsWith('.json'));
   } catch {
-    return ids;
+    return alive;
   }
-  if (!files.length) return ids;
+  if (!files.length) return alive;
 
-  const [states, procNames] = await Promise.all([
+  const [parsed, procNames] = await Promise.all([
     Promise.all(files.map(async (n) => {
       try {
         return JSON.parse(await fsp.readFile(path.join(sessionsDir, n), 'utf8'));
@@ -241,22 +246,47 @@ async function readAliveSessionIds(sessionsDir) {
     getProcessNames(),
   ]);
 
-  for (const data of states) {
+  for (const data of parsed) {
     if (!data || typeof data.pid !== 'number' || !data.sessionId) continue;
     if (!isPidAlive(data.pid)) continue;
     if (procNames && !isClaudeProcess(procNames.get(data.pid))) continue;
-    ids.add(String(data.sessionId).toLowerCase());
+    alive.push({
+      sessionId: String(data.sessionId).toLowerCase(),
+      cwd: data.cwd ? String(data.cwd).toLowerCase() : null,
+    });
   }
-  return ids;
+  return alive;
 }
 
 async function applyAliveStatus(sessions, sessionsDir) {
-  const ids = await readAliveSessionIds(sessionsDir);
+  const states = await readAliveStates(sessionsDir);
+  const ids = new Set(states.map((s) => s.sessionId));
+  const aliveCwds = new Set(states.filter((s) => s.cwd).map((s) => s.cwd));
   let changed = false;
   for (const s of sessions) {
     const alive = ids.has(s.id.toLowerCase());
     if (s.alive !== alive) changed = true;
     s.alive = alive;
+  }
+
+  // resume 后状态文件里的 sessionId 可能和会话文件名不一致，退化为按 cwd 匹配最新会话
+  const matchedCwds = new Set(sessions.filter((s) => s.alive && s.cwd).map((s) => s.cwd.toLowerCase()));
+  const fallbackCwds = new Set([...aliveCwds].filter((cwd) => !matchedCwds.has(cwd)));
+  if (fallbackCwds.size) {
+    const newestByCwd = new Map();
+    for (const s of sessions) {
+      if (!s.cwd) continue;
+      const cwd = s.cwd.toLowerCase();
+      if (!fallbackCwds.has(cwd)) continue;
+      const cur = newestByCwd.get(cwd);
+      if (!cur || s.mtimeMs > cur.mtimeMs) newestByCwd.set(cwd, s);
+    }
+    for (const s of newestByCwd.values()) {
+      if (!s.alive) {
+        s.alive = true;
+        changed = true;
+      }
+    }
   }
   return changed;
 }
@@ -369,17 +399,7 @@ function relTime(ms) {
   return new Date(ms).toISOString().slice(5, 10).replace('-', '/');
 }
 
-function filterSessions(sessions, term) {
-  const q = String(term ?? '').trim().toLowerCase();
-  if (!q) return sessions;
-  const parts = q.split(/\s+/);
-  return sessions.filter((s) => {
-    const hay = `${s.projectName ?? ''} ${s.cwd ?? ''} ${s.id}`.toLowerCase();
-    return parts.every((p) => hay.includes(p));
-  });
-}
-
-function buildCommand(cfg, session, cwd) {
+function buildCommand(cfg, session, cwd, template = cfg.command) {
   const model = cfg.model ? String(cfg.model) : '';
   const values = {
     sessionId: session.id,
@@ -388,15 +408,47 @@ function buildCommand(cfg, session, cwd) {
     projectName: session.projectName ?? '',
     model,
   };
-  let template = String(cfg.command);
-  if (!model) template = template.replace(/--model\s+\{model\}/g, '').replace(/\{model\}/g, '');
-  const cmd = template.replace(/\{(\w+)\}/g, (m, key) => {
+  let tpl = String(template);
+  if (!model) tpl = tpl.replace(/--model\s+\{model\}/g, '').replace(/\{model\}/g, '');
+  const cmd = tpl.replace(/\{(\w+)\}/g, (m, key) => {
     if (!(key in values)) return m;
     const v = String(values[key]);
     if (key === 'sessionId' || key === 'projectName') return v;
     return v ? `"${v}"` : '';
   });
-  return model && !String(cfg.command).includes('{model}') ? `${cmd} --model "${model}"` : cmd;
+  return model && !String(template).includes('{model}') ? `${cmd} --model "${model}"` : cmd;
+}
+
+// 批量打开：每个会话单独起一个进程/窗口，不占用当前终端
+function launchMulti(cfg, list) {
+  for (const session of list) {
+    const cwd = session.cwd && fs.existsSync(session.cwd) ? session.cwd : process.cwd();
+    const cmd = buildCommand(cfg, session, cwd, cfg.multiCommand);
+    try {
+      spawn(cmd, { cwd, detached: true, stdio: 'ignore', shell: true }).unref();
+    } catch (err) {
+      console.error(`批量打开失败 ${session.id}: ${err.message}`);
+    }
+  }
+}
+
+function loadSelection(file) {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return new Set(Array.isArray(data.selected) ? data.selected.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSelection(file, sessions) {
+  const selected = sessions.filter((s) => s.checked).map((s) => s.id);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ selected }, null, 2)}\n`);
+  } catch {
+    // 状态保存失败不影响使用
+  }
 }
 
 function launch(cfg, session) {
@@ -497,12 +549,10 @@ async function runPlain(cfg, initialSessions, initialSort) {
   let sessions = initialSessions;
   let sort = initialSort;
   let sorted = sortSessions(sessions, sort);
-  let query = '';
-  let rows = filterSessions(sorted, query);
+  let rows = sorted;
   let cursor = 0;
   let top = 0;
   let renderedLines = 0;
-  let typed = '';
   let statusLen = 0;
   let ended = false;
   let busy = false;
@@ -551,7 +601,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
         const s = rows[idx];
         lines.push(truncateAscii(`${idx === cursor ? '>' : ' '}${String(idx + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? '(cwd 未知)'}  ${relTime(s.mtimeMs)}`, width));
       }
-      lines.push(truncateAscii(`输入: ${typed || '-'}  Up/Down Enter Tab Esc`, width));
+      lines.push(truncateAscii(`[↑↓ 移动] [Enter 打开] [Esc 退出]`, width));
       return lines;
     }
 
@@ -574,9 +624,8 @@ async function runPlain(cfg, initialSessions, initialSort) {
       }
       const width = widthOf();
       const cur = rows[cursor];
-      const label = cur ? `${cursor + 1}. ${cur.projectName}` : '无匹配';
-      const typedPart = typed ? `  输入: ${typed}` : '';
-      const text = `> ${label} (${rows.length ? cursor + 1 : 0}/${rows.length})${typedPart}  Up/Down Enter Tab Esc`;
+      const label = cur ? `${cursor + 1}. ${cur.projectName}` : '无会话';
+      const text = `> ${label} (${rows.length ? cursor + 1 : 0}/${rows.length})  [↑↓ 移动] [Enter 打开] [Esc 退出]`;
       const line = truncateAscii(text, width - 1);
       const pad = ' '.repeat(Math.max(0, statusLen - strWidth(line)));
       write('\r' + line + pad);
@@ -600,16 +649,6 @@ async function runPlain(cfg, initialSessions, initialSort) {
       showStatus();
     }
 
-    function resort() {
-      sorted = sortSessions(sessions, sort);
-      rows = filterSessions(sorted, query);
-      cursor = 0;
-      top = 0;
-      typed = '';
-      if (inPlace) redraw();
-      else printList();
-    }
-
     function move(delta) {
       if (!rows.length) return;
       cursor = Math.max(0, Math.min(rows.length - 1, cursor + delta));
@@ -617,78 +656,14 @@ async function runPlain(cfg, initialSessions, initialSort) {
       showStatus();
     }
 
-    function syncTypedIndex() {
-      if (/^\d+$/.test(typed)) {
-        const n = Number(typed);
-        if (n >= 1 && n <= rows.length) {
-          cursor = n - 1;
-          ensureVisible();
-        }
-      }
-    }
-
     function handleKey(key) {
       if (ended || busy) return;
       switch (key) {
         case 'up': move(-1); break;
         case 'down': move(1); break;
-        case 'pageup': move(-10); break;
-        case 'pagedown': move(10); break;
-        case 'home': cursor = 0; ensureVisible(); showStatus(); break;
-        case 'end': cursor = Math.max(0, rows.length - 1); ensureVisible(); showStatus(); break;
-        case 'enter': {
-          if (typed && !/^\d+$/.test(typed)) {
-            query = typed;
-            typed = '';
-            rows = filterSessions(sorted, query);
-            cursor = 0;
-            top = 0;
-            if (inPlace) redraw();
-            else printList();
-            break;
-          }
-          const idx = typed ? Number(typed) - 1 : cursor;
-          typed = '';
-          if (idx >= 0 && idx < rows.length) open(rows[idx]);
-          else showStatus();
-          break;
-        }
-        case 'escape':
-          if (typed) {
-            typed = '';
-            showStatus();
-          } else {
-            quit();
-          }
-          break;
-        case 'tab':
-          sort = normalizeSort(SORT_MODES[(SORT_MODES.indexOf(sort.mode) + 1) % SORT_MODES.length]);
-          resort();
-          break;
-        case 'ctrl-r':
-          sort = { mode: sort.mode, order: sort.order === 'asc' ? 'desc' : 'asc' };
-          resort();
-          break;
-        case 'clear':
-          if (typed) {
-            typed = '';
-            showStatus();
-          }
-          break;
-        case 'backspace':
-          if (typed) {
-            typed = [...typed].slice(0, -1).join('');
-            syncTypedIndex();
-            showStatus();
-          }
-          break;
+        case 'enter': open(rows[cursor]); break;
+        case 'escape': quit(); break;
         case 'left': case 'right': case 'other': break;
-        default:
-          if (key.length === 1 && key.codePointAt(0) >= 32) {
-            typed += key;
-            syncTypedIndex();
-            showStatus();
-          }
       }
     }
 
@@ -742,9 +717,8 @@ async function runPlain(cfg, initialSessions, initialSort) {
         console.error(err.message ?? err);
       }
       sorted = sortSessions(sessions, sort);
-      rows = filterSessions(sorted, query);
+      rows = sorted;
       cursor = Math.min(cursor, Math.max(0, rows.length - 1));
-      typed = '';
       attach();
       printList();
       busy = false;
@@ -759,16 +733,16 @@ async function runPlain(cfg, initialSessions, initialSort) {
       while (pending.length) {
         const ch = pending[0];
         if (ch === '\x1b') {
-          const arrow = pending.match(/^\x1b\[(A|B|C|D|H|F)/);
+          const arrow = pending.match(/^\x1b\[(A|B)/);
           if (arrow) {
             pending = pending.slice(arrow[0].length);
-            handleKey({ A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end' }[arrow[1]]);
+            handleKey(arrow[1] === 'A' ? 'up' : 'down');
             continue;
           }
-          const tilde = pending.match(/^\x1b\[(\d+)~/);
-          if (tilde) {
-            pending = pending.slice(tilde[0].length);
-            handleKey({ 5: 'pageup', 6: 'pagedown' }[tilde[1]] ?? 'other');
+          const csiU = pending.match(/^\x1b\[(\d+);(\d+)u/);
+          if (csiU) {
+            pending = pending.slice(csiU[0].length);
+            if (Number(csiU[1]) === 13 && (Number(csiU[2]) & 4)) handleKey('ctrl-enter');
             continue;
           }
           const csi = pending.match(/^\x1b\[[0-9;?]*[A-Za-z]/);
@@ -797,10 +771,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
           if (pending.length < 2) return;
           const code = pending[1];
           pending = pending.slice(2);
-          handleKey({
-            H: 'up', P: 'down', K: 'left', M: 'right',
-            I: 'pageup', Q: 'pagedown', G: 'home', O: 'end', S: 'delete',
-          }[code] ?? 'other');
+          handleKey({ H: 'up', P: 'down' }[code] ?? 'other');
           continue;
         }
         if (ch === '\r' || ch === '\n') {
@@ -808,29 +779,9 @@ async function runPlain(cfg, initialSessions, initialSort) {
           handleKey('enter');
           continue;
         }
-        if (ch === '\x7f' || ch === '\b') {
-          pending = pending.slice(1);
-          handleKey('backspace');
-          continue;
-        }
         if (ch === '\x03') {
           pending = pending.slice(1);
           quit();
-          continue;
-        }
-        if (ch === '\x15') {
-          pending = pending.slice(1);
-          handleKey('clear');
-          continue;
-        }
-        if (ch === '\t') {
-          pending = pending.slice(1);
-          handleKey('tab');
-          continue;
-        }
-        if (ch === '\x12') {
-          pending = pending.slice(1);
-          handleKey('ctrl-r');
           continue;
         }
         const cp = String.fromCodePoint(pending.codePointAt(0));
@@ -864,23 +815,24 @@ function printHelp() {
   projectsDir  Claude projects 目录，支持 ~，默认 ~/.claude/projects
   sessionsDir  运行中会话的状态目录，支持 ~，默认 ~/.claude/sessions
   command      继续会话的命令模板，占位符: {sessionId} {cwd} {projectDir} {projectName} {model}
+  multiCommand 批量打开的命令模板，每个勾选会话执行一次，占位符同上
+  stateFile    勾选状态文件，支持 ~，默认 ~/.claude/agent-sm-state.json
   sort         排序方式: time | name | path | id
   order        排序方向: asc | desc
 
 交互界面:
-  点击表头      按该列排序，再次点击切换正序/倒序（终端支持鼠标时）
-  Tab           按 项目 → 路径 → 时间 → 会话 循环切换排序
-  Ctrl+R        切换正序/倒序
-  Ctrl+T        循环切换本次启动的模型（也可点击搜索行右侧的模型标签）
-  ↑↓ / 滚轮     移动 / 滚动
+  点击表头      按该列排序，再次点击切换正序/倒序
+  点击模型      选择本次启动的模型
+  Ctrl+左键     勾选 / 取消勾选会话
+  Ctrl+Enter / Ctrl+双击  批量打开已勾选的会话
+  ↑↓           移动
   Enter / 双击  打开所选会话
   Esc          退出
 
 终端适配:
   非 Windows Terminal / VS Code / WezTerm / ConEmu / Git Bash 等现代终端，
   或窗口小于 60x10、加了 --plain 时，自动改用逐行交互模式。
-  逐行模式：↑↓ 移动（底部状态行显示当前项）、PgUp/PgDn 翻页、Enter 打开、
-  Tab 切换排序、Ctrl+R 正逆序、Esc 退出；也可输入编号或关键字后回车。
+  逐行模式：↑↓ 移动（底部状态行显示当前项）、Enter 打开、Esc 退出。
   非交互环境（管道）会直接输出列表。加 --tui 可强制全屏界面。
 
 环境变量:
@@ -914,6 +866,7 @@ function sessionCell(s, key) {
 
 const RESET_FG = '\x1b[22;39m';
 const SELECTED_BG = '\x1b[48;5;240m';
+const CHECKED_BG = '\x1b[48;5;238m';
 
 // 只复位前景色/亮度，保留选中行背景色
 function fg(code, text) {
@@ -952,9 +905,13 @@ function renderRow(cells, s, selected, width) {
     return fg(2, shown) + pad;
   });
   const used = LEFT + cells.reduce((n, c) => n + c.width, 0) + GAP * (cells.length - 1);
-  const lead = COLORS ? ' '.repeat(LEFT) : (selected ? '>' : ' ');
-  const line = lead + parts.join(' '.repeat(GAP)) + ' '.repeat(Math.max(0, width - used));
-  return selected && COLORS ? SELECTED_BG + line + '\x1b[0m' : line;
+  const mark = selected ? '>' : ' ';
+  const boxPlain = s.checked ? '[x]' : '[ ]';
+  const box = COLORS ? (s.checked ? fg(32, boxPlain) : fg(2, boxPlain)) : boxPlain;
+  const line = `${mark}${box} ` + parts.join(' '.repeat(GAP)) + ' '.repeat(Math.max(0, width - used));
+  if (selected && COLORS) return SELECTED_BG + line + '\x1b[0m';
+  if (s.checked && COLORS) return CHECKED_BG + line + '\x1b[0m';
+  return line;
 }
 
 function runTui(cfg, initialSessions, initialSort, caps) {
@@ -962,7 +919,6 @@ function runTui(cfg, initialSessions, initialSort, caps) {
     let sessions = initialSessions;
     let sort = initialSort;
     let sorted = sortSessions(sessions, sort);
-    let query = '';
     let filtered = sorted;
     let cursor = 0;
     let top = 0;
@@ -974,6 +930,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
     let aliveRefreshing = false;
     let aliveTimer = null;
     let lastClick = { index: -1, at: 0 };
+    let lastCtrlClick = { index: -1, at: 0 };
     let modelChips = [];
     const decoder = new StringDecoder('utf8');
     let pending = '';
@@ -1044,16 +1001,16 @@ function runTui(cfg, initialSessions, initialSort, caps) {
             onMouse(Number(mouse[1]), Number(mouse[2]) - 1, Number(mouse[3]) - 1, mouse[4] === 'M');
             continue;
           }
-          const arrow = pending.match(/^\x1b\[(A|B|C|D|H|F)/);
+          const arrow = pending.match(/^\x1b\[(A|B)/);
           if (arrow) {
             pending = pending.slice(arrow[0].length);
-            handleKey({ A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end' }[arrow[1]]);
+            handleKey(arrow[1] === 'A' ? 'up' : 'down');
             continue;
           }
-          const tilde = pending.match(/^\x1b\[(\d+)~/);
-          if (tilde) {
-            pending = pending.slice(tilde[0].length);
-            handleKey({ 5: 'pageup', 6: 'pagedown' }[tilde[1]] ?? 'other');
+          const csiU = pending.match(/^\x1b\[(\d+);(\d+)u/);
+          if (csiU) {
+            pending = pending.slice(csiU[0].length);
+            if (Number(csiU[1]) === 13 && (Number(csiU[2]) & 4)) handleKey('ctrl-enter');
             continue;
           }
           const csi = pending.match(/^\x1b\[[0-9;?]*[A-Za-z]/);
@@ -1083,10 +1040,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
           if (pending.length < 2) return;
           const code = pending[1];
           pending = pending.slice(2);
-          handleKey({
-            H: 'up', P: 'down', K: 'left', M: 'right',
-            I: 'pageup', Q: 'pagedown', G: 'home', O: 'end', S: 'delete',
-          }[code] ?? 'other');
+          handleKey({ H: 'up', P: 'down' }[code] ?? 'other');
           continue;
         }
         // 老式 Windows 控制台的按键是 \x00 / \xe0 + 扫描码，不是 ANSI 序列
@@ -1095,10 +1049,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
           if (pending.length < 2) return;
           const code = pending[1];
           pending = pending.slice(2);
-          handleKey({
-            H: 'up', P: 'down', K: 'left', M: 'right',
-            I: 'pageup', Q: 'pagedown', G: 'home', O: 'end', S: 'delete',
-          }[code] ?? 'other');
+          handleKey({ H: 'up', P: 'down' }[code] ?? 'other');
           continue;
         }
         if (ch === '\r' || ch === '\n') {
@@ -1106,34 +1057,9 @@ function runTui(cfg, initialSessions, initialSort, caps) {
           handleKey('enter');
           continue;
         }
-        if (ch === '\x7f' || ch === '\b') {
-          pending = pending.slice(1);
-          handleKey('backspace');
-          continue;
-        }
         if (ch === '\x03') {
           pending = pending.slice(1);
           handleKey('escape');
-          continue;
-        }
-        if (ch === '\x15') {
-          pending = pending.slice(1);
-          handleKey('clear');
-          continue;
-        }
-        if (ch === '\t') {
-          pending = pending.slice(1);
-          handleKey('tab');
-          continue;
-        }
-        if (ch === '\x12') {
-          pending = pending.slice(1);
-          handleKey('ctrl-r');
-          continue;
-        }
-        if (ch === '\x14') {
-          pending = pending.slice(1);
-          handleKey('ctrl-t');
           continue;
         }
         const cp = String.fromCodePoint(pending.codePointAt(0));
@@ -1144,9 +1070,9 @@ function runTui(cfg, initialSessions, initialSort, caps) {
 
     function onMouse(code, x, y, press) {
       if (!press) return;
-      if (code === 64) return move(-3);
-      if (code === 65) return move(3);
-      if ((code & 3) !== 0 || code >= 32) return;
+      if (code & 64) return;
+      if ((code & 3) !== 0 || (code & 32)) return;
+      const ctrl = Boolean(code & 16);
       if (y === 1) {
         for (const chip of modelChips) {
           if (x >= chip.x && x < chip.x + chip.width) {
@@ -1169,6 +1095,20 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       if (y >= LIST_START && y < LIST_START + viewH) {
         const idx = top + (y - LIST_START);
         if (idx >= filtered.length) return;
+        if (ctrl) {
+          const now = Date.now();
+          if (lastCtrlClick.index === idx && now - lastCtrlClick.at < 450) {
+            lastCtrlClick = { index: -1, at: 0 };
+            toggleChecked(idx); // 撤销第一次点击的切换
+            openChecked();
+            return;
+          }
+          lastCtrlClick = { index: idx, at: now };
+          toggleChecked(idx);
+          cursor = idx;
+          render();
+          return;
+        }
         const now = Date.now();
         if (lastClick.index === idx && now - lastClick.at < 450) {
           lastClick = { index: -1, at: 0 };
@@ -1181,10 +1121,29 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       }
     }
 
+    function checkedTargets() {
+      return sessions.filter((s) => s.checked);
+    }
+
+    function toggleChecked(idx) {
+      const s = filtered[idx];
+      if (!s) return;
+      s.checked = !s.checked;
+      saveSelection(cfg.stateFile, sessions);
+    }
+
+    function openChecked() {
+      if (busy || ended) return;
+      const targets = checkedTargets();
+      if (!targets.length) return;
+      launchMulti(cfg, targets);
+      render();
+    }
+
     function setSort(next) {
       sort = next;
       sorted = sortSessions(sessions, sort);
-      filtered = filterSessions(sorted, query);
+      filtered = sorted;
       cursor = 0;
       top = 0;
       lastClick = { index: -1, at: 0 };
@@ -1208,53 +1167,11 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       switch (key) {
         case 'up': move(-1); break;
         case 'down': move(1); break;
-        case 'pageup': move(-viewH); break;
-        case 'pagedown': move(viewH); break;
-        case 'home': cursor = 0; render(); break;
-        case 'end': cursor = Math.max(0, filtered.length - 1); render(); break;
         case 'enter': open(filtered[cursor]); break;
         case 'escape': quit(); break;
-        case 'tab': {
-          const next = SORT_MODES[(SORT_MODES.indexOf(sort.mode) + 1) % SORT_MODES.length];
-          setSort(normalizeSort(next));
-          break;
-        }
-        case 'ctrl-r':
-          setSort({ mode: sort.mode, order: sort.order === 'asc' ? 'desc' : 'asc' });
-          break;
-        case 'ctrl-t': {
-          const idx = MODEL_CHOICES.findIndex((c) => c.value === (cfg.model ?? null));
-          cfg.model = MODEL_CHOICES[(idx + 1) % MODEL_CHOICES.length].value;
-          render();
-          break;
-        }
-        case 'clear':
-          if (query) {
-            query = '';
-            refresh();
-          }
-          break;
-        case 'backspace':
-          if (query) {
-            query = [...query].slice(0, -1).join('');
-            refresh();
-          }
-          break;
+        case 'ctrl-enter': openChecked(); break;
         case 'left': case 'right': case 'other': break;
-        default:
-          if (key.length === 1 && key.codePointAt(0) >= 32) {
-            query += key;
-            refresh();
-          }
       }
-    }
-
-    function refresh() {
-      filtered = filterSessions(sorted, query);
-      cursor = 0;
-      top = 0;
-      lastClick = { index: -1, at: 0 };
-      render();
     }
 
     function render() {
@@ -1266,34 +1183,26 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         return;
       }
       layout = computeLayout(width);
-      viewH = Math.max(1, height - 5);
+      viewH = Math.max(1, height - 6);
 
       if (cursor < top) top = cursor;
       if (cursor >= top + viewH) top = cursor - viewH + 1;
       top = Math.max(0, Math.min(top, Math.max(0, filtered.length - viewH)));
 
-      const qMax = Math.max(4, width - 20);
-      const qShown = strWidth(query) > qMax ? '…' + [...query].slice(-(qMax - 1)).join('') : query;
-
-      const title = truncate(`Claude 会话 (${sessions.length})`, width);
+      const checkedN = sessions.filter((s) => s.checked).length;
+      const title = truncate(`Claude 会话 (${sessions.length})${checkedN ? ` 已选${checkedN}` : ''}`, width);
       const meta = `   排序: ${sortLabel(sort)}   模型: ${modelLabel(cfg.model)}   ${cfg.projectsDir}`;
       const metaRoom = width - strWidth(title);
       const titleLine = (COLORS ? `\x1b[1m\x1b[36m${title}\x1b[0m` : title)
         + (metaRoom > 6 ? dim(truncate(meta, metaRoom)) : '');
 
-      const qText = truncate(qShown, Math.max(1, width - 42));
       let sx = 0;
-      let searchLine = '';
+      let modelLine = '';
       const add = (plain, styled) => {
-        searchLine += styled === undefined ? plain : styled;
+        modelLine += styled === undefined ? plain : styled;
         sx += strWidth(plain);
       };
-      add(' 筛选: ', dim(' 筛选: '));
-      add(qText, COLORS ? `\x1b[1m${qText}\x1b[0m` : qText);
-      add(' ', COLORS ? '\x1b[7m \x1b[0m' : '_');
-      const countText = `  (${filtered.length} 条)`;
-      add(countText, dim(countText));
-      add('  模型: ', dim('  模型: '));
+      add(' 模型: ', dim(' 模型: '));
       modelChips = [];
       for (const choice of MODEL_CHOICES) {
         const label = `[${choice.label}]`;
@@ -1308,18 +1217,23 @@ function runTui(cfg, initialSessions, initialSort, caps) {
 
       const lines = [];
       lines.push(titleLine);
-      lines.push(searchLine);
+      lines.push(modelLine);
       lines.push(renderHeader(layout.cells, sort));
       lines.push(dim(' ' + '─'.repeat(Math.max(0, width - 1))));
       for (let i = 0; i < viewH; i++) {
         const idx = top + i;
         lines.push(idx < filtered.length ? renderRow(layout.cells, filtered[idx], idx === cursor, width) : '');
       }
-      const sortHint = caps.mouse ? '点击表头排序  Tab 切换排序' : 'Tab 切换排序  Ctrl+R 正逆序';
-      const hints = ` ↑↓ 移动  Enter 打开  ${sortHint}  Ctrl+T 模型  Esc 退出  `;
-      lines.push(dim(truncate(hints, Math.max(0, width - 20)))
-        + (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(' 运行中  ')
-        + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(' 已结束'));
+      const hint1 = caps.mouse
+        ? ' [↑↓ 移动] [Enter/双击 打开] [Ctrl+左键 勾选] [Ctrl+Enter/Ctrl+双击 批量打开]'
+        : ' [↑↓ 移动] [Enter 打开]';
+      const hint2 = caps.mouse
+        ? ' [点击表头排序] [点击模型切换] [Esc 退出]'
+        : ' [Esc 退出]';
+      const legend = (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(' 运行中  ')
+        + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(' 已结束  ');
+      lines.push(legend + dim(truncate(hint1, Math.max(0, width - 24))));
+      lines.push(dim(truncate(hint2, width)));
 
       process.stdout.write('\x1b[H' + lines.map((l) => l + '\x1b[K').join('\r\n') + '\x1b[J');
     }
@@ -1333,11 +1247,13 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       try {
         sessions = await scanSessions(cfg.projectsDir);
         await applyAliveStatus(sessions, cfg.sessionsDir);
+        const selected = loadSelection(cfg.stateFile);
+        for (const s of sessions) s.checked = selected.has(s.id);
         sorted = sortSessions(sessions, sort);
       } catch (err) {
         console.error(err.message ?? err);
       }
-      filtered = filterSessions(sorted, query);
+      filtered = sorted;
       cursor = Math.min(cursor, Math.max(0, filtered.length - 1));
       busy = false;
       attach();
@@ -1366,6 +1282,8 @@ async function main() {
     console.warn(`未找到 sessions 目录 ${cfg.sessionsDir}，存活状态将全部显示为已结束`);
   }
   await applyAliveStatus(sessions, cfg.sessionsDir);
+  const savedSelection = loadSelection(cfg.stateFile);
+  for (const s of sessions) s.checked = savedSelection.has(s.id);
   if (!sessions.length) {
     console.log(`未在 ${cfg.projectsDir} 找到任何会话`);
     return;
