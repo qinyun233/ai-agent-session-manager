@@ -1,0 +1,81 @@
+{
+  "warn": {
+    "unknownArg": "忽略未知参数: {arg}",
+    "configMissing": "未找到配置文件 {file}，使用默认配置",
+    "cwdMissing": "警告: 会话工作目录不存在或未知 ({cwd})，将在 {dir} 启动",
+    "cwdUnrecorded": "未记录",
+    "sessionsMissing": "未找到 sessions 目录 {dir}，存活状态将全部显示为已结束",
+    "unknownLang": "未知语言 {lang}，使用 zh"
+  },
+  "error": {
+    "configRead": "读取配置文件失败 {file}: {err}",
+    "commandPlaceholder": "config.command 缺少 {sessionId} 占位符，无法继续会话",
+    "sortMode": "排序方式只能是 {modes}，收到 \"{mode}\"",
+    "sortOrder": "排序方向只能是 asc/desc，收到 \"{order}\"",
+    "projectsRead": "无法读取 projects 目录 {dir}: {err}",
+    "noSessions": "未在 {dir} 找到任何会话",
+    "openNone": "没有以 \"{prefix}\" 开头的会话",
+    "openMultiple": "前缀 \"{prefix}\" 匹配到多个会话:\n{list}",
+    "terminal": "交互界面需要真实终端；非交互环境请用 --list 或 --json",
+    "launchFail": "启动失败: {err}",
+    "multiFail": "批量打开失败 {id}: {err}"
+  },
+  "sort": {
+    "time": "按日期",
+    "name": "按名称",
+    "path": "按路径",
+    "id": "按会话"
+  },
+  "col": {
+    "project": "项目",
+    "cwd": "工作目录",
+    "time": "更新时间",
+    "session": "会话",
+    "status": "状态",
+    "id": "会话ID"
+  },
+  "ui": {
+    "none": "无",
+    "unknownCwd": "(未知)",
+    "cwdUnknown": "(cwd 未知)",
+    "alive": "运行中",
+    "dead": "已结束",
+    "alivePlain": "存活",
+    "deadPlain": "未运行",
+    "model": "模型",
+    "selected": " 已选{n}",
+    "title": "Claude 会话 ({n})",
+    "meta": "   排序: {sort}   模型: {model}   {dir}",
+    "noMatch": "(无匹配会话)",
+    "noSession": "无会话",
+    "headerPos": "排序: {sort}  模型: {model}  {pos}/{total}",
+    "headerAll": "排序: {sort}  模型: {model}  共 {n} 条",
+    "refreshing": "正在刷新会话列表…",
+    "signal": "进程被信号 {signal} 结束",
+    "narrow": "终端宽度 {width} 列，全屏界面至少需要 60 列。请放大窗口，或按 Esc 退出后使用 --plain。",
+    "degradedAnsi": "当前终端不是 Windows Terminal 等现代终端，已切换到逐行模式（{keys}；加 --tui 可强制全屏）。",
+    "degradedSmall": "终端尺寸 {cols}x{rows} 太小，已切换到逐行模式（{keys}）。",
+    "plainKeys": "↑↓ 选择，Enter 打开",
+    "nonTty": "当前不是交互终端，已输出列表。恢复会话请用: node src/index.js --open <会话id前缀>"
+  },
+  "time": {
+    "justNow": "刚刚",
+    "minutes": "{n}分钟前",
+    "hours": "{n}小时前",
+    "days": "{n}天前"
+  },
+  "hint": {
+    "move": "↑↓ 移动",
+    "open": "Enter 打开",
+    "openDbl": "Enter/双击 打开",
+    "check": "Ctrl+左键 勾选",
+    "batch": "Ctrl+Enter/Ctrl+双击 批量打开",
+    "headerSort": "点击表头排序",
+    "modelClick": "点击模型切换",
+    "wheel": "滚轮滚动",
+    "exit": "Esc 退出"
+  },
+  "help": {
+    "text": "用法: node src/index.js [选项]\n\n选项:\n  --list             列出所有会话（纯文本，不进入交互界面）\n  --json             以 JSON 输出会话列表\n  --open <id前缀>    直接进入指定会话，不显示列表\n  --sort <mode>      排序方式: time | name | path | id（默认 time）\n  --order <dir>      排序方向: asc | desc（time 默认 desc，其余 asc）\n  --lang <code>      界面语言: zh | en（默认跟随系统）\n  --plain            强制使用逐行交互模式（不支持全屏的终端）\n  --tui              强制使用全屏界面（老式控制台默认会降级）\n  --mouse            强制启用鼠标支持\n  --no-mouse         强制关闭鼠标支持\n  --config <path>    指定配置文件（默认 ./config.json）\n  -h, --help         显示帮助\n\n配置项 (config.json):\n  projectsDir  Claude projects 目录，支持 ~，默认 ~/.claude/projects\n  sessionsDir  运行中会话的状态目录，支持 ~，默认 ~/.claude/sessions\n  command      继续会话的命令模板，占位符: {sessionId} {cwd} {projectDir} {projectName} {model}\n  multiCommand 批量打开的命令模板，每个勾选会话执行一次，占位符同上\n  stateFile    勾选状态文件，支持 ~，默认 ~/.claude/agent-sm-state.json\n  lang         界面语言: zh | en，默认跟随系统\n  sort         排序方式: time | name | path | id\n  order        排序方向: asc | desc\n\n交互界面:\n  点击表头      按该列排序，再次点击切换正序/倒序\n  点击模型      选择本次启动的模型\n  Ctrl+左键     勾选 / 取消勾选会话\n  Ctrl+Enter / Ctrl+双击  批量打开已勾选的会话\n  ↑↓ / 滚轮     移动 / 滚动\n  Enter / 双击  打开所选会话\n  Esc          退出\n\n终端适配:\n  非 Windows Terminal / VS Code / WezTerm / ConEmu / Git Bash 等现代终端，\n  或窗口小于 60x10、加了 --plain 时，自动改用逐行交互模式。\n  逐行模式：↑↓ 移动（底部状态行显示当前项）、Enter 打开、Esc 退出。\n  非交互环境（管道）会直接输出列表。加 --tui 可强制全屏界面。\n\n环境变量:\n  CLAUDE_SESSION_MANAGER_CONFIG  配置文件的替代路径"
+  }
+}

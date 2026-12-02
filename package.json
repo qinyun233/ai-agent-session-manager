@@ -9,7 +9,9 @@
   "files": [
     "src",
     "config.json",
-    "pic"
+    "locales",
+    "pic",
+    "README.en.md"
   ],
   "engines": {
     "node": ">=18"

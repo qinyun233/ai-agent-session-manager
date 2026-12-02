@@ -1,10 +1,12 @@
 # ai-agent-session-manager
 
+[中文](README.md) | [English](README.en.md)
+
 使用 Node.js 实现的终端 TUI，用于管理 AI Agent 的会话记录：列出本机已有的会话，选中后直接恢复继续。
 
 目前只实现了 Windows 下 Claude Code 的会话管理，其他 agent（如 Codex）尚未接入。
 
-![界面预览](https://raw.githubusercontent.com/qinyun233/ai-agent-session-manager/master/pic/%E6%95%88%E6%9E%9C.jpg)
+![界面预览](pic/效果_zh.jpg)
 
 ## 环境
 
@@ -39,6 +41,23 @@ npm start
 - 模型行选择本次启动的模型：标签显示 `~/.claude/settings.json` 里 `ANTHROPIC_DEFAULT_*_MODEL` 对应的名称，选中后把该模型名传给 `claude --model`；选「无」表示不传。逐行模式没有选择器，使用 claude 默认模型
 - ↑↓ 移动、滚轮滚动，Esc 退出
 
+### 快捷键
+
+全屏界面（需要终端支持鼠标）：
+
+| 操作 | 说明 |
+| --- | --- |
+| 点击表头 | 按该列排序，再点一次切换正序/倒序 |
+| 点击模型标签 | 选择本次启动的模型，「无」表示不传 `--model` |
+| Ctrl+左键 | 勾选 / 取消勾选会话 |
+| Ctrl+Enter / Ctrl+双击 | 批量打开所有已勾选的会话 |
+| ↑↓ | 移动选中项 |
+| 滚轮 | 上下滚动列表 |
+| Enter / 双击 | 打开当前会话 |
+| Esc | 退出 |
+
+逐行模式（无鼠标支持或老式控制台）：`↑↓` 移动、`Enter` 打开、`Esc` 退出。
+
 ## 终端兼容
 
 启动时自动判断，用哪种界面不需要手动选：
@@ -65,6 +84,7 @@ npm start
 | `agent-sm --open <id前缀>` | 直接恢复指定会话 |
 | `agent-sm --sort time\|name\|path\|id` | 指定初始排序 |
 | `agent-sm --order asc\|desc` | 指定排序方向 |
+| `agent-sm --lang zh\|en` | 指定界面语言（用 `npm start` 时要写成 `npm start -- --lang en`） |
 | `agent-sm --no-mouse` | 关闭鼠标支持 |
 | `agent-sm --config <path>` | 指定配置文件 |
 
@@ -79,10 +99,13 @@ npm start
 | `command` | 恢复会话的命令模板，必须包含 `{sessionId}` | `claude --resume {sessionId}` |
 | `multiCommand` | 批量打开时每个勾选会话执行的命令模板 | Windows: `start "" claude --resume {sessionId}` |
 | `stateFile` | 勾选状态的保存位置，启动时自动恢复 | `~/.claude/agent-sm-state.json` |
+| `lang` | 界面语言：`zh` / `en`，默认跟随系统；用 `--lang` 指定后会记住 | 自动 |
 | `sort` | 初始排序：`time` / `name` / `path` / `id` | `time` |
 | `order` | 排序方向：`asc` / `desc` | 时间 `desc`，其余 `asc` |
 
 命令模板另支持 `{cwd}`、`{projectDir}`、`{projectName}`、`{model}` 占位符，路径类会自动加引号。在面板里选了模型但模板没有 `{model}` 时，会自动在命令末尾追加 `--model <别名>`；命令会在会话的工作目录下执行，因此换成其他 agent 只需改这一项。
+
+界面文案放在 `locales/<lang>.json`（目前有 `zh` 和 `en`），新增一个语言文件即可扩展，用 `lang` 或 `--lang` 选择。
 
 ## 工作流程
 

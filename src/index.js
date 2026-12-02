@@ -11,6 +11,65 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const LOCALES_DIR = path.join(ROOT, 'locales');
+
+let T = {};
+
+function readLocale(lang) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, `${lang}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function availableLangs() {
+  try {
+    return fs.readdirSync(LOCALES_DIR).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
+  } catch {
+    return ['zh'];
+  }
+}
+
+function setLang(lang) {
+  const data = readLocale(lang);
+  T = data ?? readLocale('zh') ?? {};
+  return data ? lang : 'zh';
+}
+
+function initLanguage(args, cfg, persistedLang) {
+  const requested = args.lang ?? persistedLang ?? cfg.lang ?? detectLang();
+  const langs = availableLangs();
+  if (requested && !langs.includes(requested)) {
+    setLang('zh');
+    console.warn(t('warn.unknownLang', { lang: requested }));
+    return 'zh';
+  }
+  const lang = setLang(requested);
+  if (args.lang) writeState(cfg.stateFile, { lang });
+  return lang;
+}
+
+function detectLang() {
+  const env = process.env;
+  const raw = env.AGENT_SM_LANG || env.LC_ALL || env.LANG || '';
+  if (/^zh/i.test(raw)) return 'zh';
+  if (/^en/i.test(raw)) return 'en';
+  const loc = Intl.DateTimeFormat().resolvedOptions().locale || '';
+  return /^zh/i.test(loc) ? 'zh' : 'en';
+}
+
+function t(key, vars) {
+  let v = T;
+  for (const part of key.split('.')) {
+    v = v?.[part];
+    if (v == null) return key;
+  }
+  if (typeof v !== 'string') return key;
+  return v.replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m));
+}
+
+setLang('zh');
 
 const DEFAULT_CONFIG = {
   projectsDir: '~/.claude/projects',
@@ -26,11 +85,11 @@ const DEFAULT_CONFIG = {
 
 const SORT_MODES = ['time', 'name', 'path', 'id'];
 const MODEL_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
-let MODEL_CHOICES = [{ value: null, label: '无' }];
+let MODEL_CHOICES = [{ value: null, label: t('ui.none') }];
 
 // 从 ~/.claude/settings.json 的 env 读取别名对应的真实模型名
 function loadModelChoices() {
-  const choices = [{ value: null, label: '无' }];
+  const choices = [{ value: null, label: t('ui.none') }];
   let env = {};
   try {
     const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -55,23 +114,25 @@ function loadModelChoices() {
 
 function modelLabel(value) {
   const hit = MODEL_CHOICES.find((c) => c.value === (value ?? null));
-  return hit ? hit.label : String(value ?? '无');
+  return hit ? hit.label : String(value ?? t('ui.none'));
 }
 const COLUMNS = [
-  { key: 'name', label: '项目', width: 20 },
-  { key: 'path', label: '工作目录', flex: true },
-  { key: 'time', label: '更新时间', width: 10 },
-  { key: 'id', label: '会话', width: 8 },
+  { key: 'name', labelKey: 'col.project', width: 20 },
+  { key: 'path', labelKey: 'col.cwd', flex: true },
+  { key: 'time', labelKey: 'col.time', width: 10 },
+  { key: 'id', labelKey: 'col.session', width: 8 },
 ];
 const LEFT = 5;
 const GAP = 2;
 const LIST_START = 4;
 
 function parseArgs(argv) {
-  const args = { list: false, json: false, help: false, config: null, open: null, sort: null, order: null, plain: false, tui: false, mouse: null };
+  const args = { list: false, json: false, help: false, config: null, open: null, sort: null, order: null, lang: null, plain: false, tui: false, mouse: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--list') args.list = true;
+    if (a === '--lang') args.lang = argv[++i] ?? null;
+    else if (a.startsWith('--lang=')) args.lang = a.slice('--lang='.length);
+    else if (a === '--list') args.list = true;
     else if (a === '--json') args.json = true;
     else if (a === '--help' || a === '-h') args.help = true;
     else if (a === '--plain') args.plain = true;
@@ -86,7 +147,8 @@ function parseArgs(argv) {
     else if (a.startsWith('--open=')) args.open = a.slice('--open='.length);
     else if (a === '--config') args.config = argv[++i] ?? null;
     else if (a.startsWith('--config=')) args.config = a.slice('--config='.length);
-    else console.warn(`忽略未知参数: ${a}`);
+    else if (!a.startsWith('-') && args.lang == null && availableLangs().includes(a)) args.lang = a;
+    else console.warn(t('warn.unknownArg', { arg: a }));
   }
   return args;
 }
@@ -105,16 +167,17 @@ async function loadConfig(configPath) {
   try {
     user = JSON.parse(await fsp.readFile(file, 'utf8'));
   } catch (err) {
-    if (err.code !== 'ENOENT') throw new Error(`读取配置文件失败 ${file}: ${err.message}`);
-    console.warn(`未找到配置文件 ${file}，使用默认配置`);
+    if (err.code !== 'ENOENT') throw new Error(t('error.configRead', { file, err: err.message }));
+    console.warn(t('warn.configMissing', { file }));
   }
   const cfg = { ...DEFAULT_CONFIG, ...user };
+  cfg.lang = user.lang == null || String(user.lang).trim() === '' ? null : String(user.lang).trim().toLowerCase();
   const base = path.dirname(path.resolve(file));
   cfg.projectsDir = path.resolve(base, expandHome(String(cfg.projectsDir)));
   cfg.sessionsDir = path.resolve(base, expandHome(String(cfg.sessionsDir ?? DEFAULT_CONFIG.sessionsDir)));
   cfg.stateFile = path.resolve(base, expandHome(String(cfg.stateFile ?? DEFAULT_CONFIG.stateFile)));
   if (!String(cfg.command).includes('{sessionId}')) {
-    throw new Error('config.command 缺少 {sessionId} 占位符，无法继续会话');
+    throw new Error(t('error.commandPlaceholder'));
   }
   const sort = normalizeSort(cfg.sort, cfg.order);
   cfg.sort = sort.mode;
@@ -124,15 +187,14 @@ async function loadConfig(configPath) {
 
 function normalizeSort(mode, order) {
   const m = String(mode ?? 'time').toLowerCase();
-  if (!SORT_MODES.includes(m)) throw new Error(`排序方式只能是 ${SORT_MODES.join('/')}，收到 "${mode}"`);
+  if (!SORT_MODES.includes(m)) throw new Error(t('error.sortMode', { modes: SORT_MODES.join('/'), mode }));
   const o = order == null ? null : String(order).toLowerCase();
-  if (o != null && o !== 'asc' && o !== 'desc') throw new Error(`排序方向只能是 asc/desc，收到 "${order}"`);
+  if (o != null && o !== 'asc' && o !== 'desc') throw new Error(t('error.sortOrder', { order }));
   return { mode: m, order: o ?? (m === 'time' ? 'desc' : 'asc') };
 }
 
 function sortLabel({ mode, order }) {
-  const name = { time: '按日期', name: '按名称', path: '按路径', id: '按会话' }[mode];
-  return `${name}${order === 'asc' ? '↑' : '↓'}`;
+  return `${t(`sort.${mode}`)}${order === 'asc' ? '↑' : '↓'}`;
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -310,7 +372,7 @@ async function scanSessions(projectsDir) {
   try {
     projectDirs = (await fsp.readdir(projectsDir, { withFileTypes: true })).filter((e) => e.isDirectory());
   } catch (err) {
-    throw new Error(`无法读取 projects 目录 ${projectsDir}: ${err.message}`);
+    throw new Error(t('error.projectsRead', { dir: projectsDir, err: err.message }));
   }
 
   const sessions = [];
@@ -392,10 +454,10 @@ function dim(s) {
 
 function relTime(ms) {
   const d = Date.now() - ms;
-  if (d < 60_000) return '刚刚';
-  if (d < 3_600_000) return `${Math.floor(d / 60_000)}分钟前`;
-  if (d < 86_400_000) return `${Math.floor(d / 3_600_000)}小时前`;
-  if (d < 30 * 86_400_000) return `${Math.floor(d / 86_400_000)}天前`;
+  if (d < 60_000) return t('time.justNow');
+  if (d < 3_600_000) return t('time.minutes', { n: Math.floor(d / 60_000) });
+  if (d < 86_400_000) return t('time.hours', { n: Math.floor(d / 3_600_000) });
+  if (d < 30 * 86_400_000) return t('time.days', { n: Math.floor(d / 86_400_000) });
   return new Date(ms).toISOString().slice(5, 10).replace('-', '/');
 }
 
@@ -427,34 +489,42 @@ function launchMulti(cfg, list) {
     try {
       spawn(cmd, { cwd, detached: true, stdio: 'ignore', shell: true }).unref();
     } catch (err) {
-      console.error(`批量打开失败 ${session.id}: ${err.message}`);
+      console.error(t('error.multiFail', { id: session.id, err: err.message }));
     }
   }
 }
 
-function loadSelection(file) {
+function readState(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return new Set(Array.isArray(data.selected) ? data.selected.map(String) : []);
+    return data && typeof data === 'object' ? data : {};
   } catch {
-    return new Set();
+    return {};
   }
 }
 
-function saveSelection(file, sessions) {
-  const selected = sessions.filter((s) => s.checked).map((s) => s.id);
+function writeState(file, patch) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify({ selected }, null, 2)}\n`);
+    fs.writeFileSync(file, `${JSON.stringify({ ...readState(file), ...patch }, null, 2)}\n`);
   } catch {
     // 状态保存失败不影响使用
   }
 }
 
+function loadSelection(file) {
+  const data = readState(file);
+  return new Set(Array.isArray(data.selected) ? data.selected.map(String) : []);
+}
+
+function saveSelection(file, sessions) {
+  writeState(file, { selected: sessions.filter((s) => s.checked).map((s) => s.id) });
+}
+
 function launch(cfg, session) {
   const cwd = session.cwd && fs.existsSync(session.cwd) ? session.cwd : null;
   if (!cwd) {
-    console.warn(`警告: 会话工作目录不存在或未知 (${session.cwd ?? '未记录'})，将在 ${process.cwd()} 启动`);
+    console.warn(t('warn.cwdMissing', { cwd: session.cwd ?? t('warn.cwdUnrecorded'), dir: process.cwd() }));
   }
   const workDir = cwd ?? process.cwd();
   const cmd = buildCommand(cfg, session, workDir);
@@ -462,20 +532,20 @@ function launch(cfg, session) {
   return new Promise((resolve) => {
     const child = spawn(cmd, { cwd: workDir, stdio: 'inherit', shell: true, env: process.env });
     child.on('error', (err) => {
-      console.error(`启动失败: ${err.message}`);
+      console.error(t('error.launchFail', { err: err.message }));
       resolve(1);
     });
     child.on('exit', (code, signal) => {
-      if (signal) console.log(dim(`进程被信号 ${signal} 结束`));
+      if (signal) console.log(dim(t('ui.signal', { signal })));
       resolve(code ?? 1);
     });
   });
 }
 
 function printPlain(sessions) {
-  console.log(['项目', '状态', '工作目录', '更新时间', '会话ID'].join('\t'));
+  console.log([t('col.project'), t('col.status'), t('col.cwd'), t('col.time'), t('col.id')].join('\t'));
   for (const s of sessions) {
-    console.log([s.projectName, s.alive ? '存活' : '未运行', s.cwd ?? '(未知)', new Date(s.mtimeMs).toLocaleString(), s.id].join('\t'));
+    console.log([s.projectName, s.alive ? t('ui.alivePlain') : t('ui.deadPlain'), s.cwd ?? t('ui.unknownCwd'), new Date(s.mtimeMs).toLocaleString(), s.id].join('\t'));
   }
 }
 
@@ -591,7 +661,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
 
     function viewLines() {
       const width = widthOf() - 1;
-      const lines = [truncateAscii(`------ 排序: ${sortLabel(sort)}  模型: ${modelLabel(cfg.model)}  ${rows.length ? cursor + 1 : 0}/${rows.length} ------`, width)];
+      const lines = [truncateAscii(`------ ${t('ui.headerPos', { sort: sortLabel(sort), model: modelLabel(cfg.model), pos: rows.length ? cursor + 1 : 0, total: rows.length })} ------`, width)];
       for (let i = 0; i < VIEW; i++) {
         const idx = top + i;
         if (idx >= rows.length) {
@@ -599,9 +669,9 @@ async function runPlain(cfg, initialSessions, initialSort) {
           continue;
         }
         const s = rows[idx];
-        lines.push(truncateAscii(`${idx === cursor ? '>' : ' '}${String(idx + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? '(cwd 未知)'}  ${relTime(s.mtimeMs)}`, width));
+        lines.push(truncateAscii(`${idx === cursor ? '>' : ' '}${String(idx + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? t('ui.cwdUnknown')}  ${relTime(s.mtimeMs)}`, width));
       }
-      lines.push(truncateAscii(`[↑↓ 移动] [Enter 打开] [Esc 退出]`, width));
+      lines.push(truncateAscii(`[${t('hint.move')}] [${t('hint.open')}] [${t('hint.exit')}]`, width));
       return lines;
     }
 
@@ -624,8 +694,8 @@ async function runPlain(cfg, initialSessions, initialSort) {
       }
       const width = widthOf();
       const cur = rows[cursor];
-      const label = cur ? `${cursor + 1}. ${cur.projectName}` : '无会话';
-      const text = `> ${label} (${rows.length ? cursor + 1 : 0}/${rows.length})  [↑↓ 移动] [Enter 打开] [Esc 退出]`;
+      const label = cur ? `${cursor + 1}. ${cur.projectName}` : t('ui.noSession');
+      const text = `> ${label} (${rows.length ? cursor + 1 : 0}/${rows.length})  [${t('hint.move')}] [${t('hint.open')}] [${t('hint.exit')}]`;
       const line = truncateAscii(text, width - 1);
       const pad = ' '.repeat(Math.max(0, statusLen - strWidth(line)));
       write('\r' + line + pad);
@@ -640,10 +710,10 @@ async function runPlain(cfg, initialSessions, initialSort) {
         return;
       }
       clearStatus();
-      write(`------ 排序: ${sortLabel(sort)}  模型: ${modelLabel(cfg.model)}  共 ${rows.length} 条 ------\n`);
-      if (!rows.length) write('(无匹配会话)\n');
+      write(`------ ${t('ui.headerAll', { sort: sortLabel(sort), model: modelLabel(cfg.model), n: rows.length })} ------\n`);
+      if (!rows.length) write(`${t('ui.noMatch')}\n`);
       rows.forEach((s, i) => {
-        const line = `${i === cursor ? '>' : ' '}${String(i + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? '(cwd 未知)'}  ${relTime(s.mtimeMs)}  ${s.id.slice(0, 8)}`;
+        const line = `${i === cursor ? '>' : ' '}${String(i + 1).padStart(3)}. ${s.alive ? '*' : '-'} ${s.projectName}  ${s.cwd ?? t('ui.cwdUnknown')}  ${relTime(s.mtimeMs)}  ${s.id.slice(0, 8)}`;
         write(truncateAscii(line, widthOf()) + '\n');
       });
       showStatus();
@@ -796,47 +866,7 @@ async function runPlain(cfg, initialSessions, initialSort) {
 }
 
 function printHelp() {
-  console.log(`用法: node src/index.js [选项]
-
-选项:
-  --list             列出所有会话（纯文本，不进入交互界面）
-  --json             以 JSON 输出会话列表
-  --open <id前缀>    直接进入指定会话，不显示列表
-  --sort <mode>      排序方式: time | name | path | id（默认 time）
-  --order <dir>      排序方向: asc | desc（time 默认 desc，其余 asc）
-  --plain            强制使用逐行交互模式（不支持全屏的终端）
-  --tui              强制使用全屏界面（老式控制台默认会降级）
-  --mouse            强制启用鼠标支持
-  --no-mouse         强制关闭鼠标支持
-  --config <path>    指定配置文件（默认 ./config.json）
-  -h, --help         显示帮助
-
-配置项 (config.json):
-  projectsDir  Claude projects 目录，支持 ~，默认 ~/.claude/projects
-  sessionsDir  运行中会话的状态目录，支持 ~，默认 ~/.claude/sessions
-  command      继续会话的命令模板，占位符: {sessionId} {cwd} {projectDir} {projectName} {model}
-  multiCommand 批量打开的命令模板，每个勾选会话执行一次，占位符同上
-  stateFile    勾选状态文件，支持 ~，默认 ~/.claude/agent-sm-state.json
-  sort         排序方式: time | name | path | id
-  order        排序方向: asc | desc
-
-交互界面:
-  点击表头      按该列排序，再次点击切换正序/倒序
-  点击模型      选择本次启动的模型
-  Ctrl+左键     勾选 / 取消勾选会话
-  Ctrl+Enter / Ctrl+双击  批量打开已勾选的会话
-  ↑↓ / 滚轮     移动 / 滚动
-  Enter / 双击  打开所选会话
-  Esc          退出
-
-终端适配:
-  非 Windows Terminal / VS Code / WezTerm / ConEmu / Git Bash 等现代终端，
-  或窗口小于 60x10、加了 --plain 时，自动改用逐行交互模式。
-  逐行模式：↑↓ 移动（底部状态行显示当前项）、Enter 打开、Esc 退出。
-  非交互环境（管道）会直接输出列表。加 --tui 可强制全屏界面。
-
-环境变量:
-  CLAUDE_SESSION_MANAGER_CONFIG  配置文件的替代路径`);
+  console.log(t('help.text'));
 }
 
 // ---------- 交互界面 ----------
@@ -847,7 +877,7 @@ function computeLayout(width) {
   let x = LEFT;
   const cells = COLUMNS.map((c) => {
     const w = c.flex ? flexWidth : c.width;
-    const cell = { key: c.key, label: c.label, width: w, x };
+    const cell = { key: c.key, labelKey: c.labelKey, width: w, x };
     x += w + GAP;
     return cell;
   });
@@ -857,7 +887,7 @@ function computeLayout(width) {
 function sessionCell(s, key) {
   switch (key) {
     case 'name': return s.projectName ?? '';
-    case 'path': return s.cwd ?? '(未知)';
+    case 'path': return s.cwd ?? t('ui.unknownCwd');
     case 'time': return relTime(s.mtimeMs);
     case 'id': return s.id.slice(0, 8);
     default: return '';
@@ -884,7 +914,7 @@ function renderHeader(cells, sort) {
   const parts = cells.map((c) => {
     const active = sort.mode === c.key;
     const marker = active ? (sort.order === 'asc' ? ' ↑' : ' ↓') : '';
-    const text = padEndW(truncate(c.label + marker, c.width), c.width);
+    const text = padEndW(truncate(t(c.labelKey) + marker, c.width), c.width);
     if (!COLORS) return text;
     return active ? `\x1b[1m\x1b[36m${text}\x1b[0m` : `\x1b[1m${text}\x1b[0m`;
   });
@@ -1184,7 +1214,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       const width = process.stdout.columns || 100;
       const height = Math.max(8, process.stdout.rows || 30);
       if (width < 60) {
-        process.stdout.write(`\x1b[H\x1b[J终端宽度 ${width} 列，全屏界面至少需要 60 列。请放大窗口，或按 Esc 退出后使用 --plain。\x1b[K`);
+        process.stdout.write(`\x1b[H\x1b[J${t('ui.narrow', { width })}\x1b[K`);
         return;
       }
       layout = computeLayout(width);
@@ -1195,8 +1225,8 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       top = Math.max(0, Math.min(top, Math.max(0, filtered.length - viewH)));
 
       const checkedN = sessions.filter((s) => s.checked).length;
-      const title = truncate(`Claude 会话 (${sessions.length})${checkedN ? ` 已选${checkedN}` : ''}`, width);
-      const meta = `   排序: ${sortLabel(sort)}   模型: ${modelLabel(cfg.model)}   ${cfg.projectsDir}`;
+      const title = truncate(t('ui.title', { n: sessions.length }) + (checkedN ? t('ui.selected', { n: checkedN }) : ''), width);
+      const meta = t('ui.meta', { sort: sortLabel(sort), model: modelLabel(cfg.model), dir: cfg.projectsDir });
       const metaRoom = width - strWidth(title);
       const titleLine = (COLORS ? `\x1b[1m\x1b[36m${title}\x1b[0m` : title)
         + (metaRoom > 6 ? dim(truncate(meta, metaRoom)) : '');
@@ -1207,7 +1237,8 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         modelLine += styled === undefined ? plain : styled;
         sx += strWidth(plain);
       };
-      add(' 模型: ', dim(' 模型: '));
+      const modelLabelText = ` ${t('ui.model')}: `;
+      add(modelLabelText, dim(modelLabelText));
       modelChips = [];
       for (const choice of MODEL_CHOICES) {
         const label = `[${choice.label}]`;
@@ -1229,14 +1260,15 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         const idx = top + i;
         lines.push(idx < filtered.length ? renderRow(layout.cells, filtered[idx], idx === cursor, width) : '');
       }
+      const bracket = (keys) => keys.map((k) => `[${t(k)}]`).join(' ');
       const hint1 = caps.mouse
-        ? ' [↑↓ 移动] [Enter/双击 打开] [Ctrl+左键 勾选] [Ctrl+Enter/Ctrl+双击 批量打开]'
-        : ' [↑↓ 移动] [Enter 打开]';
+        ? bracket(['hint.move', 'hint.openDbl', 'hint.check', 'hint.batch'])
+        : bracket(['hint.move', 'hint.open']);
       const hint2 = caps.mouse
-        ? ' [点击表头排序] [点击模型切换] [滚轮滚动] [Esc 退出]'
-        : ' [Esc 退出]';
-      const legend = (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(' 运行中  ')
-        + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(' 已结束  ');
+        ? bracket(['hint.headerSort', 'hint.modelClick', 'hint.wheel', 'hint.exit'])
+        : bracket(['hint.exit']);
+      const legend = (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(` ${t('ui.alive')}  `)
+        + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(` ${t('ui.dead')}  `);
       lines.push(legend + dim(truncate(hint1, Math.max(0, width - 24))));
       lines.push(dim(truncate(hint2, width)));
 
@@ -1248,7 +1280,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       busy = true;
       detach();
       await launch(cfg, session);
-      console.log(dim('正在刷新会话列表…'));
+      console.log(dim(t('ui.refreshing')));
       try {
         sessions = await scanSessions(cfg.projectsDir);
         const selected = loadSelection(cfg.stateFile);
@@ -1274,10 +1306,12 @@ function runTui(cfg, initialSessions, initialSort, caps) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
+    setLang(args.lang ?? detectLang());
     printHelp();
     return;
   }
   const cfg = await loadConfig(args.config);
+  cfg.lang = initLanguage(args, cfg, readState(cfg.stateFile).lang);
   MODEL_CHOICES = loadModelChoices();
   const initialSort = normalizeSort(
     args.sort ?? cfg.sort,
@@ -1285,12 +1319,12 @@ async function main() {
   );
   const sessions = sortSessions(await scanSessions(cfg.projectsDir), initialSort);
   if (!fs.existsSync(cfg.sessionsDir)) {
-    console.warn(`未找到 sessions 目录 ${cfg.sessionsDir}，存活状态将全部显示为已结束`);
+    console.warn(t('warn.sessionsMissing', { dir: cfg.sessionsDir }));
   }
   const savedSelection = loadSelection(cfg.stateFile);
   for (const s of sessions) s.checked = savedSelection.has(s.id);
   if (!sessions.length) {
-    console.log(`未在 ${cfg.projectsDir} 找到任何会话`);
+    console.log(t('error.noSessions', { dir: cfg.projectsDir }));
     return;
   }
   if (args.list) {
@@ -1306,8 +1340,8 @@ async function main() {
   if (args.open) {
     const q = args.open.toLowerCase();
     const hits = sessions.filter((s) => s.id.toLowerCase().startsWith(q));
-    if (!hits.length) throw new Error(`没有以 "${args.open}" 开头的会话`);
-    if (hits.length > 1) throw new Error(`前缀 "${args.open}" 匹配到多个会话:\n${hits.map((s) => `  ${s.id}  ${s.projectName}  ${s.cwd ?? ''}`).join('\n')}`);
+    if (!hits.length) throw new Error(t('error.openNone', { prefix: args.open }));
+    if (hits.length > 1) throw new Error(t('error.openMultiple', { prefix: args.open, list: hits.map((s) => `  ${s.id}  ${s.projectName}  ${s.cwd ?? ''}`).join('\n') }));
     process.exitCode = await launch(cfg, hits[0]);
     return;
   }
@@ -1315,7 +1349,7 @@ async function main() {
   if (!caps.tty) {
     await applyAliveStatus(sessions, cfg.sessionsDir);
     printPlain(sessions);
-    console.log('\n当前不是交互终端，已输出列表。恢复会话请用: node src/index.js --open <会话id前缀>');
+    console.log(`\n${t('ui.nonTty')}`);
     return;
   }
   const cols = process.stdout.columns || 100;
@@ -1323,8 +1357,8 @@ async function main() {
   const tooSmall = cols < 60 || rows < 10;
   if (args.plain || !caps.ansi || tooSmall) {
     if (!args.plain) {
-      if (!caps.ansi) console.log('当前终端不是 Windows Terminal 等现代终端，已切换到逐行模式（↑↓ 选择，Enter 打开；加 --tui 可强制全屏）。');
-      else if (tooSmall) console.log(`终端尺寸 ${cols}x${rows} 太小，已切换到逐行模式（↑↓ 选择，Enter 打开）。`);
+      if (!caps.ansi) console.log(t('ui.degradedAnsi', { keys: t('ui.plainKeys') }));
+      else if (tooSmall) console.log(t('ui.degradedSmall', { cols, rows, keys: t('ui.plainKeys') }));
     }
     await applyAliveStatus(sessions, cfg.sessionsDir);
     await runPlain(cfg, sessions, initialSort, caps);

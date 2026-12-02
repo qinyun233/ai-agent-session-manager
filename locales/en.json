@@ -1,0 +1,81 @@
+{
+  "warn": {
+    "unknownArg": "Ignoring unknown argument: {arg}",
+    "configMissing": "Config file {file} not found, using defaults",
+    "cwdMissing": "Warning: session working directory is missing or unknown ({cwd}), starting in {dir}",
+    "cwdUnrecorded": "not recorded",
+    "sessionsMissing": "Sessions directory {dir} not found; all sessions will be marked as ended",
+    "unknownLang": "Unknown language {lang}, falling back to zh"
+  },
+  "error": {
+    "configRead": "Failed to read config {file}: {err}",
+    "commandPlaceholder": "config.command is missing the {sessionId} placeholder",
+    "sortMode": "Sort mode must be one of {modes}, got \"{mode}\"",
+    "sortOrder": "Sort order must be asc/desc, got \"{order}\"",
+    "projectsRead": "Failed to read projects directory {dir}: {err}",
+    "noSessions": "No sessions found in {dir}",
+    "openNone": "No session starts with \"{prefix}\"",
+    "openMultiple": "Prefix \"{prefix}\" matches multiple sessions:\n{list}",
+    "terminal": "An interactive terminal is required; use --list or --json otherwise",
+    "launchFail": "Failed to launch: {err}",
+    "multiFail": "Batch open failed for {id}: {err}"
+  },
+  "sort": {
+    "time": "date",
+    "name": "name",
+    "path": "path",
+    "id": "session"
+  },
+  "col": {
+    "project": "Project",
+    "cwd": "Working dir",
+    "time": "Updated",
+    "session": "Session",
+    "status": "Status",
+    "id": "Session ID"
+  },
+  "ui": {
+    "none": "none",
+    "unknownCwd": "(unknown)",
+    "cwdUnknown": "(cwd unknown)",
+    "alive": "running",
+    "dead": "ended",
+    "alivePlain": "running",
+    "deadPlain": "ended",
+    "model": "Model",
+    "selected": " selected:{n}",
+    "title": "Claude sessions ({n})",
+    "meta": "   sort: {sort}   model: {model}   {dir}",
+    "noMatch": "(no matching sessions)",
+    "noSession": "no session",
+    "headerPos": "sort: {sort}  model: {model}  {pos}/{total}",
+    "headerAll": "sort: {sort}  model: {model}  {n} sessions",
+    "refreshing": "Refreshing session list…",
+    "signal": "Process terminated by signal {signal}",
+    "narrow": "Terminal is {width} columns wide; the full-screen UI needs at least 60. Resize the window or press Esc and use --plain.",
+    "degradedAnsi": "This terminal is not Windows Terminal / VS Code / WezTerm / ConEmu / Git Bash; switched to line mode ({keys}; use --tui to force full screen).",
+    "degradedSmall": "Terminal size {cols}x{rows} is too small; switched to line mode ({keys}).",
+    "plainKeys": "↑↓ select, Enter open",
+    "nonTty": "Not an interactive terminal; listing sessions instead. Resume with: node src/index.js --open <id-prefix>"
+  },
+  "time": {
+    "justNow": "just now",
+    "minutes": "{n}m ago",
+    "hours": "{n}h ago",
+    "days": "{n}d ago"
+  },
+  "hint": {
+    "move": "↑↓ move",
+    "open": "Enter open",
+    "openDbl": "Enter/double-click open",
+    "check": "Ctrl+click check",
+    "batch": "Ctrl+Enter/Ctrl+double-click open checked",
+    "headerSort": "click header to sort",
+    "modelClick": "click model to switch",
+    "wheel": "wheel scroll",
+    "exit": "Esc exit"
+  },
+  "help": {
+    "text": "Usage: node src/index.js [options]\n\nOptions:\n  --list             Print all sessions as plain text and exit\n  --json             Print the session list as JSON and exit\n  --open <id-prefix> Resume the specified session directly\n  --sort <mode>      Sort by: time | name | path | id (default: time)\n  --order <dir>      Sort order: asc | desc (time defaults to desc, others asc)\n  --lang <code>      UI language: zh | en (default: follow the system)\n  --plain            Force line mode (for terminals without full-screen support)\n  --tui              Force the full-screen UI (legacy consoles usually degrade)\n  --mouse            Force mouse support on\n  --no-mouse         Force mouse support off\n  --config <path>    Config file path (default: ./config.json)\n  -h, --help         Show help\n\nConfig (config.json):\n  projectsDir  Claude projects directory, supports ~, default ~/.claude/projects\n  sessionsDir  Running-session state directory, supports ~, default ~/.claude/sessions\n  command      Resume command template, placeholders: {sessionId} {cwd} {projectDir} {projectName} {model}\n  multiCommand Batch-open command template, run once per checked session, same placeholders\n  stateFile    Selection state file, supports ~, default ~/.claude/agent-sm-state.json\n  lang         UI language: zh | en, default follows the system\n  sort         Sort by: time | name | path | id\n  order        Sort order: asc | desc\n\nTUI:\n  Click header      Sort by that column; click again to toggle ascending/descending\n  Click model       Select the model for this launch\n  Ctrl+click        Check / uncheck a session\n  Ctrl+Enter / Ctrl+double-click  Open all checked sessions\n  ↑↓ / wheel        Move / scroll\n  Enter / double-click  Open the selected session\n  Esc               Quit\n\nTerminal support:\n  Modern terminals (Windows Terminal, VS Code, WezTerm, ConEmu, Git Bash) get the\n  full-screen UI. Other consoles, windows smaller than 60x10, or --plain use line mode.\n  Line mode: ↑↓ move (current item shown in the bottom status line), Enter open, Esc quit.\n  Piped/non-interactive runs print the list. Use --tui to force the full-screen UI.\n\nEnvironment:\n  CLAUDE_SESSION_MANAGER_CONFIG  Alternative config file path"
+  }
+}

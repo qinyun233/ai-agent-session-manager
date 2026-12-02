@@ -2,6 +2,7 @@
   "projectsDir": "~/.claude/projects",
   "sessionsDir": "~/.claude/sessions",
   "command": "claude --resume {sessionId}",
+  "lang": null,
   "sort": "time",
   "order": "desc"
 }

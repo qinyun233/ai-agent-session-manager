@@ -31,6 +31,7 @@ node src/index.js --sort time --order asc
 - `command`：恢复命令模板，必须含 `{sessionId}`；另支持 `{cwd}` `{projectDir}` `{projectName}` `{model}`（路径类占位符会自动加引号）
 - `multiCommand`：批量打开时每个勾选会话执行的命令模板，默认 Windows 下 `start "" claude --resume {sessionId}`
 - `stateFile`：勾选状态文件，默认 `~/.claude/agent-sm-state.json`
+- `lang`：界面语言 `zh` / `en`，默认按 `AGENT_SM_LANG` / `LC_ALL` / `LANG` / 系统 locale 判断；优先级 `--lang` > 状态文件里记住的值 > 配置 `lang`。用 `--lang` 指定后会写进 `stateFile`，下次沿用。
 - `sort`：`time` | `name` | `path` | `id`，默认 `time`
 - `order`：`asc` | `desc`；默认 time 为 desc，其余 asc
 
@@ -55,3 +56,4 @@ node src/index.js --sort time --order asc
 - TUI 启动不等存活检测：`alive === undefined` 时渲染灰色圆点，`refreshAlive()` 立即在后台跑一次 `tasklist`，之后每 2 秒刷新；`--list` / `--json` / 逐行模式仍在输出前同步检测，保证结果准确。
 - 会话结束后会重新扫描并回到列表。
 - `--list` / `--json` / `--open` 不进入交互界面，可用于脚本或管道。
+- i18n：所有界面文案经 `t(key, vars)` 从 `locales/<lang>.json` 读取，新增语言只需加文件；`--help` 在读取配置前执行，所以先调用 `initLanguage(args, { lang: null })` 再打印。帮助全文放在 `help.text`。
