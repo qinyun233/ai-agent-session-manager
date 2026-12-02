@@ -825,7 +825,7 @@ function printHelp() {
   点击模型      选择本次启动的模型
   Ctrl+左键     勾选 / 取消勾选会话
   Ctrl+Enter / Ctrl+双击  批量打开已勾选的会话
-  ↑↓           移动
+  ↑↓ / 滚轮     移动 / 滚动
   Enter / 双击  打开所选会话
   Esc          退出
 
@@ -897,7 +897,8 @@ function renderRow(cells, s, selected, width) {
     if (c.key === 'name') {
       const label = truncate(raw, Math.max(1, c.width - 2));
       const pad = ' '.repeat(Math.max(0, c.width - strWidth(label) - 2));
-      return fg(36, label) + ' ' + fg(s.alive ? 32 : 31, '●') + pad;
+      const dot = s.alive === undefined ? fg(2, '●') : fg(s.alive ? 32 : 31, '●');
+      return fg(36, label) + ' ' + dot + pad;
     }
     const shown = truncate(raw, c.width);
     const pad = ' '.repeat(Math.max(0, c.width - strWidth(shown)));
@@ -1070,7 +1071,11 @@ function runTui(cfg, initialSessions, initialSort, caps) {
 
     function onMouse(code, x, y, press) {
       if (!press) return;
-      if (code & 64) return;
+      if (code & 64) {
+        if ((code & 3) === 0) move(-3);
+        else move(3);
+        return;
+      }
       if ((code & 3) !== 0 || (code & 32)) return;
       const ctrl = Boolean(code & 16);
       if (y === 1) {
@@ -1228,7 +1233,7 @@ function runTui(cfg, initialSessions, initialSort, caps) {
         ? ' [↑↓ 移动] [Enter/双击 打开] [Ctrl+左键 勾选] [Ctrl+Enter/Ctrl+双击 批量打开]'
         : ' [↑↓ 移动] [Enter 打开]';
       const hint2 = caps.mouse
-        ? ' [点击表头排序] [点击模型切换] [Esc 退出]'
+        ? ' [点击表头排序] [点击模型切换] [滚轮滚动] [Esc 退出]'
         : ' [Esc 退出]';
       const legend = (COLORS ? '\x1b[32m●\x1b[0m' : '*') + dim(' 运行中  ')
         + (COLORS ? '\x1b[31m●\x1b[0m' : '-') + dim(' 已结束  ');
@@ -1246,7 +1251,6 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       console.log(dim('正在刷新会话列表…'));
       try {
         sessions = await scanSessions(cfg.projectsDir);
-        await applyAliveStatus(sessions, cfg.sessionsDir);
         const selected = loadSelection(cfg.stateFile);
         for (const s of sessions) s.checked = selected.has(s.id);
         sorted = sortSessions(sessions, sort);
@@ -1257,11 +1261,13 @@ function runTui(cfg, initialSessions, initialSort, caps) {
       cursor = Math.min(cursor, Math.max(0, filtered.length - 1));
       busy = false;
       attach();
+      refreshAlive();
     }
 
     aliveTimer = setInterval(refreshAlive, 2000);
     aliveTimer.unref?.();
     attach();
+    refreshAlive();
   });
 }
 
@@ -1281,7 +1287,6 @@ async function main() {
   if (!fs.existsSync(cfg.sessionsDir)) {
     console.warn(`未找到 sessions 目录 ${cfg.sessionsDir}，存活状态将全部显示为已结束`);
   }
-  await applyAliveStatus(sessions, cfg.sessionsDir);
   const savedSelection = loadSelection(cfg.stateFile);
   for (const s of sessions) s.checked = savedSelection.has(s.id);
   if (!sessions.length) {
@@ -1289,10 +1294,12 @@ async function main() {
     return;
   }
   if (args.list) {
+    await applyAliveStatus(sessions, cfg.sessionsDir);
     printPlain(sessions);
     return;
   }
   if (args.json) {
+    await applyAliveStatus(sessions, cfg.sessionsDir);
     console.log(JSON.stringify(sessions.map(({ id, cwd, projectName, mtimeMs, file, alive }) => ({ id, alive: Boolean(alive), cwd, projectName, mtimeMs, file })), null, 2));
     return;
   }
@@ -1306,6 +1313,7 @@ async function main() {
   }
   const caps = detectCapabilities(args);
   if (!caps.tty) {
+    await applyAliveStatus(sessions, cfg.sessionsDir);
     printPlain(sessions);
     console.log('\n当前不是交互终端，已输出列表。恢复会话请用: node src/index.js --open <会话id前缀>');
     return;
@@ -1318,6 +1326,7 @@ async function main() {
       if (!caps.ansi) console.log('当前终端不是 Windows Terminal 等现代终端，已切换到逐行模式（↑↓ 选择，Enter 打开；加 --tui 可强制全屏）。');
       else if (tooSmall) console.log(`终端尺寸 ${cols}x${rows} 太小，已切换到逐行模式（↑↓ 选择，Enter 打开）。`);
     }
+    await applyAliveStatus(sessions, cfg.sessionsDir);
     await runPlain(cfg, sessions, initialSort, caps);
     return;
   }

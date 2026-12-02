@@ -20,7 +20,7 @@ node src/index.js --sort time --order asc
 - 点击模型标签：选择本次启动的模型（模型行）
 - Ctrl+左键：勾选 / 取消勾选会话
 - Ctrl+Enter / Ctrl+双击：批量打开已勾选的会话
-- ↑↓：移动；Enter / 双击行：打开会话；Esc 退出
+- ↑↓ / 滚轮：移动、滚动；Enter / 双击行：打开会话；Esc 退出
 
 鼠标事件使用 SGR 协议（`?1000` + `?1006`），需要 Windows Terminal 等现代终端；旧版 conhost 不支持时只能用键盘。
 
@@ -52,5 +52,6 @@ node src/index.js --sort time --order asc
 - 命令模板支持 `{model}`；设置模型但模板不含该占位符时，自动在命令末尾追加 `--model "<模型>"`。
 - 勾选状态保存在 `stateFile`，每次切换复选框立即写入，启动时按会话 id 恢复，再按 id 过滤到现有会话。
 - 批量打开对每个勾选会话调用 `launchMulti`：`spawn(multiCommand, { cwd, detached, stdio:'ignore', shell:true }).unref()`。注意 Windows 下配置里不要写 `cmd /c ...`，`shell:true` 外层已经套了 cmd，嵌套会破坏引号/重定向；默认命令是 `start "" claude ...`。
+- TUI 启动不等存活检测：`alive === undefined` 时渲染灰色圆点，`refreshAlive()` 立即在后台跑一次 `tasklist`，之后每 2 秒刷新；`--list` / `--json` / 逐行模式仍在输出前同步检测，保证结果准确。
 - 会话结束后会重新扫描并回到列表。
 - `--list` / `--json` / `--open` 不进入交互界面，可用于脚本或管道。
